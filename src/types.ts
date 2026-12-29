@@ -30,6 +30,55 @@ export interface GoalReminder {
   customNote?: string;
 }
 
+export type GoalTrackingType =
+  | 'simples'
+  | 'quantidade'
+  | 'financeiro'
+  | 'porcentagem'
+  | 'etapas'
+  | 'recorrente';
+
+export type GoalRecurrenceFrequency = 'diario' | 'semanal' | 'mensal' | 'personalizado';
+
+export type GoalStatus =
+  | 'nao_iniciada'
+  | 'em_andamento'
+  | 'concluida'
+  | 'pausada'
+  | 'atrasada';
+
+export interface GoalStage {
+  id: string;
+  title: string;
+  completed: boolean;
+  completedAt?: string;
+  note?: string;
+}
+
+export interface GoalProgressEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  createdAt: string; // ISO timestamp
+  updatedAt?: string; // ISO timestamp
+  amount?: number; // quantidade, financeiro, recorrente ou porcentagem
+  mode?: 'incremento' | 'total'; // somar ao total ou definir novo total/porcentagem
+  stageId?: string;
+  stageTitle?: string;
+  note?: string;
+  trackingTypeSnapshot?: GoalTrackingType;
+}
+
+export interface GoalTrackingConfig {
+  type: GoalTrackingType;
+  targetValue?: number; // quantidade, valor financeiro ou total de ciclos recorrentes
+  initialValue?: number; // valor inicial opcional (padrão 0)
+  unit?: string; // unidade personalizada livre (ex.: páginas, km, sessões, aulas)
+  currencySymbol?: string; // símbolo monetário editável (padrão R$)
+  recurrenceFrequency?: GoalRecurrenceFrequency;
+  customFrequencyLabel?: string; // ex.: "3x por semana", "A cada 2 dias"
+  notes?: string; // observações gerais do acompanhamento
+}
+
 export interface Goal {
   id: string;
   slotNumber: number; // 1 to 27
@@ -37,11 +86,15 @@ export interface Goal {
   description: string;
   category: GoalCategory;
   startDate: string; // YYYY-MM-DD
-  deadline: string; // YYYY-MM-DD
+  deadline: string; // YYYY-MM-DD (pode ficar vazio se sem prazo)
   priority: PriorityLevel;
   inspirationImage: string;
   reminder: GoalReminder;
   manualCompleted: boolean;
+  paused?: boolean;
+  tracking?: GoalTrackingConfig;
+  stages?: GoalStage[];
+  progressHistory?: GoalProgressEntry[];
   createdAt: string;
   completedAt?: string;
 }

@@ -254,8 +254,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </p>
             {metrics.pendingGoals > 0 && (
               <p className="mt-1 text-[11px] text-[#547A8E] tabular-nums">
-                {metrics.pendingGoals}{' '}
-                {metrics.pendingGoals === 1 ? 'meta pendente' : 'metas pendentes'}
+                {metrics.overdueGoals > 0
+                  ? `${metrics.overdueGoals} ${metrics.overdueGoals === 1 ? 'atrasada' : 'atrasadas'}`
+                  : metrics.pausedGoals > 0
+                  ? `${metrics.pausedGoals} ${metrics.pausedGoals === 1 ? 'pausada' : 'pausadas'}`
+                  : `${metrics.notStartedGoals} ${
+                      metrics.notStartedGoals === 1 ? 'não iniciada' : 'não iniciadas'
+                    }`}
               </p>
             )}
           </button>
@@ -305,7 +310,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
               Meu progresso mensal
             </h2>
             <p className="text-xs text-[#4C7083] mt-0.5">
-              Calculado automaticamente pelas atividades vinculadas às suas metas
+              Calculado automaticamente pelo avanço progressivo das metas e atividades
             </p>
           </div>
 
@@ -332,9 +337,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </p>
           </div>
           <div>
-            <p className="text-xs text-[#4C7083]">Atividades concluídas</p>
+            <p className="text-xs text-[#4C7083]">Atividades e registros</p>
             <p className="text-2xl sm:text-3xl font-bold text-[#0F2D3E] mt-1 tabular-nums">
-              {monthlySummary.completedActivities}
+              {monthlySummary.completedActivities + monthlySummary.progressLogsCount}
             </p>
           </div>
           <div>
@@ -378,6 +383,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         style={{ width: `${item.percent}%` }}
                       />
                     </div>
+                    <p className="text-[11px] text-[#547A8E] mt-1 truncate tabular-nums">
+                      {item.summaryText}
+                    </p>
                   </button>
                 ))}
               </div>

@@ -1,16 +1,37 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Bell, Calendar, Image as ImageIcon, Play, Target, Trash2, Upload, X } from 'lucide-react';
+import {
+  Bell,
+  Calendar,
+  Check,
+  Image as ImageIcon,
+  PauseCircle,
+  Play,
+  Plus,
+  SlidersHorizontal,
+  Target,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import {
   Goal,
   GOAL_CATEGORIES,
   GoalCategory,
+  GoalRecurrenceFrequency,
+  GoalStage,
+  GoalTrackingType,
   NotificationSoundPreferences,
   PriorityLevel,
   ReminderFrequency,
 } from '../types';
 import { INSPIRATION_PRESETS, WEEKDAYS_SHORT_PT } from '../data/initialData';
 import { resizeUploadedImageToDataUrl } from '../utils/storage';
+import {
+  estimateRecurrenceTarget,
+  RECURRENCE_FREQUENCY_OPTIONS,
+  TRACKING_TYPE_OPTIONS,
+} from '../utils/goalProgress';
 import {
   BUILT_IN_SOUNDS,
   DEFAULT_ALARM_SOUND_ID,
@@ -51,8 +72,39 @@ export const GoalEditorModal: React.FC<GoalEditorModalProps> = ({
   const [isCustomCategory, setIsCustomCategory] = useState(false);
   const [customCategoryInput, setCustomCategoryInput] = useState('');
   const [startDate, setStartDate] = useState(existingGoal?.startDate || '2027-01-01');
-  const [deadline, setDeadline] = useState(existingGoal?.deadline || '2027-12-31');
+  const [deadline, setDeadline] = useState(
+    existingGoal ? existingGoal.deadline : '2027-12-31'
+  );
   const [priority, setPriority] = useState<PriorityLevel>(existingGoal?.priority || 'Média');
+  const [paused, setPaused] = useState<boolean>(Boolean(existingGoal?.paused));
+
+  // Universal progressive tracking state (works identically for EVERY category)
+  const initialTrackingType: GoalTrackingType = existingGoal?.tracking?.type || 'simples';
+  const [trackingType, setTrackingType] = useState<GoalTrackingType>(initialTrackingType);
+  const [targetValueInput, setTargetValueInput] = useState<string>(
+    existingGoal?.tracking?.targetValue !== undefined
+      ? String(existingGoal.tracking.targetValue)
+      : ''
+  );
+  const [initialValueInput, setInitialValueInput] = useState<string>(
+    existingGoal?.tracking?.initialValue !== undefined && existingGoal.tracking.initialValue !== 0
+      ? String(existingGoal.tracking.initialValue)
+      : ''
+  );
+  const [customUnit, setCustomUnit] = useState<string>(existingGoal?.tracking?.unit || '');
+  const [currencySymbol, setCurrencySymbol] = useState<string>(
+    existingGoal?.tracking?.currencySymbol || 'R$'
+  );
+  const [recurrenceFrequency, setRecurrenceFrequency] = useState<GoalRecurrenceFrequency>(
+    existingGoal?.tracking?.recurrenceFrequency || 'semanal'
+  );
+  const [customFrequencyLabel, setCustomFrequencyLabel] = useState<string>(
+    existingGoal?.tracking?.customFrequencyLabel || ''
+  );
+  const [trackingNotes, setTrackingNotes] = useState<string>(existingGoal?.tracking?.notes || '');
+  const [stages, setStages] = useState<GoalStage[]>(() => existingGoal?.stages || []);
+  const [newStageInput, setNewStageInput] = useState('');
+
   const [inspirationImage, setInspirationImage] = useState(
     existingGoal?.inspirationImage || INSPIRATION_PRESETS[0].url
   );
@@ -121,12 +173,76 @@ export const GoalEditorModal: React.FC<GoalEditorModalProps> = ({
     }
   };
 
+  const handleAddStage = () => {
+    const trimmed = newStageInput.trim();
+    if (!trimmed) return;
+    setStages((prev) => [
+      ...prev,
+      {
+        id: `stage-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: trimmed,
+        completed: false,
+      },
+    ]);
+    setNewStageInput('');
+  };
+
+  const handleToggleStageInModal = (stageId: string) => {
+    setStages((prev) =>
+      prev.map((s) =>
+        s.id === stageId
+          ? {
+              ...s,
+              completed: !s.completed,
+              completedAt: !s.completed ? new Date().toISOString() : undefined,
+            }
+          : s
+      )
+    );
+  };
+
+  const handleRemoveStage = (stageId: string) => {
+    setStages((prev) => prev.filter((s) => s.id !== stageId));
+  };
+
+  const parseOptionalNumber = (raw: string): number | undefined => {
+    const cleaned = raw.trim().replace(',', '.');
+    if (!cleaned) return undefined;
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
     const finalCategory = isCustomCategory
       ? customCategoryInput.trim() || 'Pessoal'
       : category.trim() || 'Pessoal';
+
+    const parsedTarget = parseOptionalNumber(targetValueInput);
+    const parsedInitial = parseOptionalNumber(initialValueInput);
+
+    // Preserve any pending stage text the user typed without pressing "+"
+    const finalStages = newStageInput.trim()
+      ? [
+          ...stages,
+          {
+            id: `stage-${Date.now()}-last`,
+            title: newStageInput.trim(),
+            completed: false,
+          },
+        ]
+      : stages;
+
+    const recurrenceDefaultUnit =
+      RECURRENCE_FREQUENCY_OPTIONS.find((f) => f.id === recurrenceFrequency)?.defaultUnit ||
+      'registros';
+
+    const finalTargetValue =
+      trackingType === 'recorrente'
+        ? parsedTarget ?? estimateRecurrenceTarget(startDate, deadline, recurrenceFrequency)
+        : parsedTarget;
+
     onSave(
       {
         slotNumber: existingGoal?.slotNumber ?? slotNumber,
@@ -136,7 +252,44 @@ export const GoalEditorModal: React.FC<GoalEditorModalProps> = ({
         startDate,
         deadline,
         priority,
+        paused,
         inspirationImage,
+        tracking: {
+          type: trackingType,
+          targetValue:
+            trackingType === 'quantidade' ||
+            trackingType === 'financeiro' ||
+            trackingType === 'recorrente'
+              ? finalTargetValue
+              : undefined,
+          initialValue:
+            trackingType === 'porcentagem'
+              ? parsedInitial !== undefined
+                ? Math.min(100, Math.max(0, parsedInitial))
+                : undefined
+              : trackingType === 'quantidade' ||
+                trackingType === 'financeiro' ||
+                trackingType === 'recorrente'
+              ? parsedInitial
+              : undefined,
+          unit:
+            trackingType === 'quantidade'
+              ? customUnit.trim() || undefined
+              : trackingType === 'recorrente'
+              ? customUnit.trim() || recurrenceDefaultUnit
+              : customUnit.trim() || undefined,
+          currencySymbol:
+            trackingType === 'financeiro' ? currencySymbol.trim() || 'R$' : undefined,
+          recurrenceFrequency: trackingType === 'recorrente' ? recurrenceFrequency : undefined,
+          customFrequencyLabel:
+            trackingType === 'recorrente' && recurrenceFrequency === 'personalizado'
+              ? customFrequencyLabel.trim() || undefined
+              : undefined,
+          notes: trackingNotes.trim() || undefined,
+        },
+        // Always preserve stages & progressHistory even when converting between tracking types!
+        stages: finalStages,
+        progressHistory: existingGoal?.progressHistory || [],
         reminder: {
           enabled: reminderEnabled,
           frequency: reminderFrequency,
@@ -147,7 +300,11 @@ export const GoalEditorModal: React.FC<GoalEditorModalProps> = ({
           soundId: reminderSoundId,
           customNote: reminderNote.trim() || undefined,
         },
-        manualCompleted: existingGoal?.manualCompleted ?? false,
+        // If converting from completed 'simples' to a progressive type, keep manualCompleted false so progressive calculation takes over cleanly (unless still 'simples')
+        manualCompleted:
+          existingGoal && initialTrackingType !== trackingType && trackingType !== 'simples'
+            ? false
+            : existingGoal?.manualCompleted ?? false,
         completedAt: existingGoal?.completedAt,
       },
       existingGoal?.id
@@ -156,6 +313,7 @@ export const GoalEditorModal: React.FC<GoalEditorModalProps> = ({
 
   const isCustomPhoto =
     Boolean(inspirationImage) && !INSPIRATION_PRESETS.some((p) => p.url === inspirationImage);
+  const isConvertingType = Boolean(existingGoal && initialTrackingType !== trackingType);
 
   const modalContent = (
     <div
@@ -312,13 +470,435 @@ export const GoalEditorModal: React.FC<GoalEditorModalProps> = ({
               </div>
             </div>
 
-            {/* 2. Prazo + 3. Foto de inspiração (compact responsive grid) */}
+            {/* 2. Acompanhamento de progresso (universal para todas as categorias) */}
+            <div className="p-3.5 rounded-2xl bg-sky-50/55 border border-sky-200/60 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0E7490]">
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  Tipo de acompanhamento
+                </div>
+                <span className="text-[11px] text-[#547A8E]">Livre para qualquer categoria</span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                {TRACKING_TYPE_OPTIONS.map((opt) => {
+                  const active = trackingType === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setTrackingType(opt.id)}
+                      className={`min-h-[40px] px-2.5 py-2 rounded-xl text-left border transition-colors ${
+                        active
+                          ? 'bg-[#0E7490] text-white border-[#0E7490] shadow-sm'
+                          : 'bg-white text-[#2E5266] border-sky-200/80 hover:bg-sky-50'
+                      }`}
+                    >
+                      <span className="block text-xs font-semibold leading-tight">
+                        {opt.shortLabel}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <p className="text-[11px] text-[#4C7083] leading-relaxed">
+                {TRACKING_TYPE_OPTIONS.find((o) => o.id === trackingType)?.description}
+              </p>
+
+              {isConvertingType && (
+                <div className="px-3 py-2 rounded-xl bg-teal-50/90 border border-teal-200/80 text-[11px] text-teal-800">
+                  Conversão segura: suas informações, prazos, atividades e registros anteriores serão
+                  preservados.
+                </div>
+              )}
+
+              {/* Quantidade */}
+              {trackingType === 'quantidade' && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-0.5">
+                  <div>
+                    <label
+                      htmlFor="goal-target-qty"
+                      className="block text-[11px] font-semibold text-[#2E5266] mb-1"
+                    >
+                      Quantidade desejada *
+                    </label>
+                    <input
+                      id="goal-target-qty"
+                      type="number"
+                      step="any"
+                      min="0.01"
+                      required
+                      value={targetValueInput}
+                      onChange={(e) => setTargetValueInput(e.target.value)}
+                      placeholder="Ex.: 12, 100, 365"
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-sky-200/90 text-sm text-[#0F2D3E] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0E7490]/30"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="goal-unit-input"
+                      className="block text-[11px] font-semibold text-[#2E5266] mb-1"
+                    >
+                      Unidade personalizada *
+                    </label>
+                    <input
+                      id="goal-unit-input"
+                      type="text"
+                      maxLength={40}
+                      required
+                      value={customUnit}
+                      onChange={(e) => setCustomUnit(e.target.value)}
+                      placeholder="Ex.: páginas, km, aulas, livros"
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-sky-200/90 text-sm text-[#0F2D3E] focus:outline-none focus:ring-2 focus:ring-[#0E7490]/30"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="goal-initial-qty"
+                      className="block text-[11px] font-semibold text-[#2E5266] mb-1"
+                    >
+                      Valor inicial (opcional)
+                    </label>
+                    <input
+                      id="goal-initial-qty"
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={initialValueInput}
+                      onChange={(e) => setInitialValueInput(e.target.value)}
+                      placeholder="0"
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-sky-200/90 text-sm text-[#0F2D3E] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0E7490]/30"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Valor financeiro */}
+              {trackingType === 'financeiro' && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-0.5">
+                  <div>
+                    <label
+                      htmlFor="goal-target-money"
+                      className="block text-[11px] font-semibold text-[#2E5266] mb-1"
+                    >
+                      Valor desejado *
+                    </label>
+                    <input
+                      id="goal-target-money"
+                      type="number"
+                      step="any"
+                      min="0.01"
+                      required
+                      value={targetValueInput}
+                      onChange={(e) => setTargetValueInput(e.target.value)}
+                      placeholder="Ex.: 10000"
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-sky-200/90 text-sm text-[#0F2D3E] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0E7490]/30"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="goal-currency-symbol"
+                      className="block text-[11px] font-semibold text-[#2E5266] mb-1"
+                    >
+                      Moeda / Símbolo
+                    </label>
+                    <input
+                      id="goal-currency-symbol"
+                      type="text"
+                      maxLength={8}
+                      value={currencySymbol}
+                      onChange={(e) => setCurrencySymbol(e.target.value)}
+                      placeholder="R$"
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-sky-200/90 text-sm text-[#0F2D3E] focus:outline-none focus:ring-2 focus:ring-[#0E7490]/30"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="goal-initial-money"
+                      className="block text-[11px] font-semibold text-[#2E5266] mb-1"
+                    >
+                      Valor já acumulado
+                    </label>
+                    <input
+                      id="goal-initial-money"
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={initialValueInput}
+                      onChange={(e) => setInitialValueInput(e.target.value)}
+                      placeholder="0"
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-sky-200/90 text-sm text-[#0F2D3E] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0E7490]/30"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Porcentagem manual */}
+              {trackingType === 'porcentagem' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5">
+                  <div>
+                    <label
+                      htmlFor="goal-initial-pct"
+                      className="block text-[11px] font-semibold text-[#2E5266] mb-1"
+                    >
+                      Porcentagem inicial (0 a 100%)
+                    </label>
+                    <input
+                      id="goal-initial-pct"
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={initialValueInput}
+                      onChange={(e) => setInitialValueInput(e.target.value)}
+                      placeholder="0"
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-sky-200/90 text-sm text-[#0F2D3E] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0E7490]/30"
+                    />
+                  </div>
+                  <div className="flex items-end">
+                    <p className="text-[11px] text-[#4C7083] pb-2">
+                      Depois, use o botão “Registrar progresso” para atualizar a porcentagem e
+                      salvar cada marco no histórico.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Etapas / Checklist */}
+              {trackingType === 'etapas' && (
+                <div className="space-y-2 pt-0.5">
+                  <label
+                    htmlFor="goal-new-stage-input"
+                    className="block text-[11px] font-semibold text-[#2E5266]"
+                  >
+                    Etapas intermediárias ({stages.length})
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="goal-new-stage-input"
+                      type="text"
+                      maxLength={140}
+                      value={newStageInput}
+                      onChange={(e) => setNewStageInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddStage();
+                        }
+                      }}
+                      placeholder="Digite uma etapa e toque em +"
+                      className="flex-1 px-3 py-2 rounded-xl bg-white border border-sky-200/90 text-sm text-[#0F2D3E] focus:outline-none focus:ring-2 focus:ring-[#0E7490]/30"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddStage}
+                      aria-label="Adicionar etapa"
+                      className="min-h-[38px] px-3 rounded-xl bg-[#0E7490] text-white text-xs font-semibold inline-flex items-center gap-1 hover:bg-[#0B5F76] shrink-0"
+                    >
+                      <Plus className="w-4 h-4" />
+                      Adicionar
+                    </button>
+                  </div>
+                  {stages.length > 0 && (
+                    <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                      {stages.map((st, idx) => (
+                        <div
+                          key={st.id}
+                          className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-white border border-sky-200/70"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleToggleStageInModal(st.id)}
+                            className="flex items-center gap-2 text-left flex-1 min-w-0"
+                          >
+                            <span
+                              className={`w-4 h-4 rounded-full flex items-center justify-center border shrink-0 ${
+                                st.completed
+                                  ? 'bg-[#0E7490] border-[#0E7490] text-white'
+                                  : 'border-sky-300 bg-white'
+                              }`}
+                            >
+                              {st.completed && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                            </span>
+                            <span
+                              className={`text-xs truncate ${
+                                st.completed ? 'line-through text-[#6E8F9F]' : 'text-[#0F2D3E]'
+                              }`}
+                            >
+                              {idx + 1}. {st.title}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveStage(st.id)}
+                            aria-label={`Remover etapa ${st.title}`}
+                            className="p-1 text-[#7BA0B2] hover:text-rose-600 shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Recorrente */}
+              {trackingType === 'recorrente' && (
+                <div className="space-y-2.5 pt-0.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    {RECURRENCE_FREQUENCY_OPTIONS.map((freq) => (
+                      <button
+                        key={freq.id}
+                        type="button"
+                        onClick={() => {
+                          setRecurrenceFrequency(freq.id);
+                          if (!customUnit.trim()) setCustomUnit(freq.defaultUnit);
+                        }}
+                        className={`min-h-[34px] rounded-xl text-xs font-semibold border transition-colors ${
+                          recurrenceFrequency === freq.id
+                            ? 'bg-[#0E7490] text-white border-[#0E7490]'
+                            : 'bg-white text-[#3B6073] border-sky-200/80 hover:bg-sky-50'
+                        }`}
+                      >
+                        {freq.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {recurrenceFrequency === 'personalizado' && (
+                    <div>
+                      <label
+                        htmlFor="goal-custom-freq"
+                        className="block text-[11px] font-semibold text-[#2E5266] mb-1"
+                      >
+                        Descrição da frequência personalizada
+                      </label>
+                      <input
+                        id="goal-custom-freq"
+                        type="text"
+                        maxLength={60}
+                        value={customFrequencyLabel}
+                        onChange={(e) => setCustomFrequencyLabel(e.target.value)}
+                        placeholder="Ex.: 3x por semana, A cada 2 dias, Quinzenal"
+                        className="w-full px-3 py-2 rounded-xl bg-white border border-sky-200/90 text-sm text-[#0F2D3E] focus:outline-none focus:ring-2 focus:ring-[#0E7490]/30"
+                      />
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <div className="flex items-center justify-between gap-1 mb-1">
+                        <label
+                          htmlFor="goal-recurrence-target"
+                          className="text-[11px] font-semibold text-[#2E5266]"
+                        >
+                          Total desejado
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setTargetValueInput(
+                              String(
+                                estimateRecurrenceTarget(startDate, deadline, recurrenceFrequency)
+                              )
+                            )
+                          }
+                          className="text-[10px] font-semibold text-[#0E7490] hover:underline"
+                        >
+                          Calcular pelo prazo
+                        </button>
+                      </div>
+                      <input
+                        id="goal-recurrence-target"
+                        type="number"
+                        step="1"
+                        min="1"
+                        value={targetValueInput}
+                        onChange={(e) => setTargetValueInput(e.target.value)}
+                        placeholder={String(
+                          estimateRecurrenceTarget(startDate, deadline, recurrenceFrequency)
+                        )}
+                        className="w-full px-3 py-2 rounded-xl bg-white border border-sky-200/90 text-sm text-[#0F2D3E] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0E7490]/30"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="goal-recurrence-unit"
+                        className="block text-[11px] font-semibold text-[#2E5266] mb-1"
+                      >
+                        Unidade dos registros
+                      </label>
+                      <input
+                        id="goal-recurrence-unit"
+                        type="text"
+                        maxLength={40}
+                        value={customUnit}
+                        onChange={(e) => setCustomUnit(e.target.value)}
+                        placeholder={
+                          RECURRENCE_FREQUENCY_OPTIONS.find((f) => f.id === recurrenceFrequency)
+                            ?.defaultUnit || 'registros'
+                        }
+                        className="w-full px-3 py-2 rounded-xl bg-white border border-sky-200/90 text-sm text-[#0F2D3E] focus:outline-none focus:ring-2 focus:ring-[#0E7490]/30"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Observações do acompanhamento */}
+              <div>
+                <label
+                  htmlFor="goal-tracking-notes"
+                  className="block text-[11px] font-semibold text-[#2E5266] mb-1"
+                >
+                  Observações do acompanhamento (opcional)
+                </label>
+                <input
+                  id="goal-tracking-notes"
+                  type="text"
+                  maxLength={600}
+                  value={trackingNotes}
+                  onChange={(e) => setTrackingNotes(e.target.value)}
+                  placeholder="Ex.: Critério de avanço, ritmo ideal ou anotações pessoais"
+                  className="w-full px-3 py-2 rounded-xl bg-white border border-sky-200/90 text-xs sm:text-sm text-[#0F2D3E] focus:outline-none focus:ring-2 focus:ring-[#0E7490]/30"
+                />
+              </div>
+
+              {existingGoal && (
+                <label className="flex items-center justify-between gap-2 pt-1 cursor-pointer">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#2E5266]">
+                    <PauseCircle className="w-3.5 h-3.5 text-amber-600" />
+                    Pausar esta meta temporariamente
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={paused}
+                    onChange={(e) => setPaused(e.target.checked)}
+                    className="w-4 h-4 rounded accent-[#0E7490]"
+                  />
+                </label>
+              )}
+            </div>
+
+            {/* 3. Prazo + 4. Foto de inspiração (compact responsive grid) */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               {/* Prazo */}
               <div className="p-3.5 rounded-2xl bg-sky-50/55 border border-sky-200/60 space-y-2.5">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0E7490]">
-                  <Calendar className="w-3.5 h-3.5" />
-                  Prazo em 2027
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0E7490]">
+                    <Calendar className="w-3.5 h-3.5" />
+                    Prazo inicial e final
+                  </div>
+                  {deadline && (
+                    <button
+                      type="button"
+                      onClick={() => setDeadline('')}
+                      className="text-[11px] font-medium text-[#547A8E] hover:text-[#0E7490]"
+                    >
+                      Sem prazo
+                    </button>
+                  )}
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
@@ -331,8 +911,6 @@ export const GoalEditorModal: React.FC<GoalEditorModalProps> = ({
                     <input
                       id="goal-start-date"
                       type="date"
-                      min="2027-01-01"
-                      max="2027-12-31"
                       value={startDate}
                       onChange={(e) => setStartDate(e.target.value)}
                       className="w-full px-2.5 py-2 rounded-xl bg-white border border-sky-200/90 text-xs sm:text-sm text-[#0F2D3E] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0E7490]/30"
@@ -348,8 +926,6 @@ export const GoalEditorModal: React.FC<GoalEditorModalProps> = ({
                     <input
                       id="goal-deadline-date"
                       type="date"
-                      min="2027-01-01"
-                      max="2027-12-31"
                       value={deadline}
                       onChange={(e) => setDeadline(e.target.value)}
                       className="w-full px-2.5 py-2 rounded-xl bg-white border border-sky-200/90 text-xs sm:text-sm text-[#0F2D3E] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0E7490]/30"

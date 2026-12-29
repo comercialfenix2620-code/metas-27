@@ -10,14 +10,34 @@ import {
   Clock,
   Edit3,
   History,
+  ListChecks,
+  PauseCircle,
+  PlayCircle,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
+  TrendingUp,
 } from 'lucide-react';
-import { Activity, AppState, Goal, GOAL_CATEGORIES, GoalCategory } from '../types';
+import {
+  Activity,
+  AppState,
+  Goal,
+  GOAL_CATEGORIES,
+  GoalCategory,
+  GoalProgressEntry,
+} from '../types';
 import { getGoalProgress, getOverallMetrics } from '../utils/storage';
+import {
+  formatProgressEntryValue,
+  getTrackingTypeLabel,
+  getTrackingTypeShortLabel,
+  GOAL_STATUS_META,
+  sortHistoryChronologically,
+} from '../utils/goalProgress';
 import { formatShortDateBR } from '../utils/notifications';
 import { GoalEditorModal } from './GoalEditorModal';
+import { ProgressLogModal, type ProgressLogPayload } from './ProgressLogModal';
 import { AchievementsView } from './AchievementsView';
 import { ReportsView } from './ReportsView';
 
@@ -33,6 +53,18 @@ interface GoalsViewProps {
   onDeleteGoal: (goalId: string) => void;
   onReorderGoalSlot: (goalId: string, direction: 'up' | 'down') => void;
   onToggleManualGoalComplete: (goalId: string) => void;
+  onLogGoalProgress: (
+    goalId: string,
+    payload: ProgressLogPayload,
+    editingEntryId?: string
+  ) => void;
+  onDeleteGoalProgressEntry: (goalId: string, entryId: string) => void;
+  onToggleGoalStage: (goalId: string, stageId: string) => void;
+  onAddGoalStage: (goalId: string, title: string) => void;
+  onDeleteGoalStage: (goalId: string, stageId: string) => void;
+  onToggleGoalPaused: (goalId: string) => void;
+  goalUndoMap: Record<string, { label: string; previousGoal: Goal }>;
+  onUndoGoalAction: (goalId: string) => void;
   onAddActivity: (activity: Omit<Activity, 'id' | 'createdAt' | 'completionHistory'>) => void;
   onToggleActivity: (activityId: string) => void;
   onDeleteActivity: (activityId: string) => void;
@@ -49,6 +81,14 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
   onDeleteGoal,
   onReorderGoalSlot,
   onToggleManualGoalComplete,
+  onLogGoalProgress,
+  onDeleteGoalProgressEntry,
+  onToggleGoalStage,
+  onAddGoalStage,
+  onDeleteGoalStage,
+  onToggleGoalPaused,
+  goalUndoMap,
+  onUndoGoalAction,
   onAddActivity,
   onToggleActivity,
   onDeleteActivity,
@@ -56,12 +96,23 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
 }) => {
   const [categoryFilter, setCategoryFilter] = useState<'Todas' | GoalCategory>('Todas');
   const [statusFilter, setStatusFilter] = useState<
-    'todos' | 'preenchidos' | 'vazios' | 'concluidas' | 'em_andamento' | 'pendentes'
+    | 'todos'
+    | 'preenchidos'
+    | 'vazios'
+    | 'nao_iniciadas'
+    | 'em_andamento'
+    | 'concluidas'
+    | 'pausadas'
+    | 'atrasadas'
   >('todos');
   const [searchQuery, setSearchQuery] = useState('');
   const [editorTarget, setEditorTarget] = useState<{
     slotNumber: number;
     goal?: Goal | null;
+  } | null>(null);
+  const [progressModalTarget, setProgressModalTarget] = useState<{
+    goal: Goal;
+    editingEntry?: GoalProgressEntry | null;
   } | null>(null);
 
   // Activity form inside goal detail
@@ -70,6 +121,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
   const [newActTime, setNewActTime] = useState('09:00');
   const [newActReminder, setNewActReminder] = useState(true);
   const [showHistory, setShowHistory] = useState(false);
+  const [newStageTitle, setNewStageTitle] = useState('');
 
   const allCategories = useMemo(
     () =>
@@ -121,7 +173,9 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
       const progress = getGoalProgress(goal, state.activities);
       if (statusFilter === 'concluidas') return progress.status === 'concluida';
       if (statusFilter === 'em_andamento') return progress.status === 'em_andamento';
-      if (statusFilter === 'pendentes') return progress.status === 'pendente';
+      if (statusFilter === 'nao_iniciadas') return progress.status === 'nao_iniciada';
+      if (statusFilter === 'pausadas') return progress.status === 'pausada';
+      if (statusFilter === 'atrasadas') return progress.status === 'atrasada';
       return true;
     });
   }, [all27Slots, categoryFilter, statusFilter, searchQuery, state.activities]);
@@ -209,14 +263,34 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
             )}
 
             {/* Clean unboxed metadata row */}
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[#4C7083] pt-1">
-              <span className="inline-flex items-center gap-1.5 tabular-nums">
-                <CalendarIcon className="w-3.5 h-3.5 text-[#0E7490]" />
-                Início: {formatShortDateBR(selectedGoal.startDate)}
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-[#4C7083] pt-1">
+              <span
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-semibold ${
+                  GOAL_STATUS_META[goalProgress.status].badgeClass
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    GOAL_STATUS_META[goalProgress.status].dotClass
+                  }`}
+                />
+                {goalProgress.statusLabel}
               </span>
+              <span className="inline-flex items-center gap-1.5 font-medium text-[#0E7490]">
+                <TrendingUp className="w-3.5 h-3.5" />
+                {getTrackingTypeLabel(goalProgress.trackingType)}
+              </span>
+              {selectedGoal.startDate && (
+                <span className="inline-flex items-center gap-1.5 tabular-nums">
+                  <CalendarIcon className="w-3.5 h-3.5 text-[#0E7490]" />
+                  Início: {formatShortDateBR(selectedGoal.startDate)}
+                </span>
+              )}
               <span className="inline-flex items-center gap-1.5 tabular-nums">
                 <CalendarIcon className="w-3.5 h-3.5 text-[#0E7490]" />
-                Prazo: {formatShortDateBR(selectedGoal.deadline)}
+                {selectedGoal.deadline
+                  ? `Prazo: ${formatShortDateBR(selectedGoal.deadline)}`
+                  : 'Sem prazo definido'}
               </span>
               {selectedGoal.reminder.enabled && (
                 <span className="inline-flex items-center gap-1.5 tabular-nums">
@@ -226,15 +300,20 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
               )}
             </div>
 
-            {/* Automatic Progress Bar */}
+            {selectedGoal.tracking?.notes && (
+              <p className="text-xs text-[#3B6073] bg-sky-50/75 border border-sky-200/60 rounded-2xl px-3.5 py-2.5 leading-relaxed">
+                <strong className="text-[#0F2D3E]">Observações:</strong>{' '}
+                {selectedGoal.tracking.notes}
+              </p>
+            )}
+
+            {/* Automatic Progress Bar & Primary Actions */}
             <div className="pt-3 border-t border-sky-900/8">
               <div className="flex items-end justify-between gap-3 mb-2">
                 <div>
                   <p className="text-xs font-medium text-[#4C7083]">Progresso automático</p>
-                  <p className="text-xs text-[#5B7F91] mt-0.5 tabular-nums">
-                    {goalProgress.totalCount > 0
-                      ? `${goalProgress.completedCount} de ${goalProgress.totalCount} atividades concluídas`
-                      : 'Cadastre atividades abaixo ou conclua diretamente'}
+                  <p className="text-xs font-semibold text-[#0F2D3E] mt-0.5 tabular-nums">
+                    {goalProgress.summaryText}
                   </p>
                 </div>
                 <span className="text-2xl font-bold text-[#0E7490] tabular-nums">
@@ -248,25 +327,283 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                 />
               </div>
 
-              {goalProgress.totalCount === 0 && (
-                <button
-                  type="button"
-                  onClick={() => onToggleManualGoalComplete(selectedGoal.id)}
-                  className={`mt-4 min-h-[44px] px-4 py-2 rounded-2xl text-xs font-semibold inline-flex items-center gap-2 transition-colors ${
-                    selectedGoal.manualCompleted
-                      ? 'bg-teal-50 text-teal-800 border border-teal-200'
-                      : 'bg-[#0E7490] text-white hover:bg-[#0B5F76]'
-                  }`}
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  {selectedGoal.manualCompleted
-                    ? 'Meta concluída (tocar para reabrir)'
-                    : 'Marcar meta como concluída'}
-                </button>
-              )}
+              <div className="mt-4 flex flex-wrap items-center gap-2.5">
+                {goalProgress.isProgressive ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setProgressModalTarget({ goal: selectedGoal, editingEntry: null })
+                    }
+                    className="min-h-[44px] px-4 py-2 rounded-2xl bg-[#0E7490] text-white text-xs font-semibold inline-flex items-center gap-2 hover:bg-[#0B5F76] shadow-sm transition-colors"
+                  >
+                    <TrendingUp className="w-4 h-4" />
+                    Registrar progresso
+                  </button>
+                ) : (
+                  goalProgress.totalCount === 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleManualGoalComplete(selectedGoal.id)}
+                      className={`min-h-[44px] px-4 py-2 rounded-2xl text-xs font-semibold inline-flex items-center gap-2 transition-colors ${
+                        selectedGoal.manualCompleted
+                          ? 'bg-teal-50 text-teal-800 border border-teal-200'
+                          : 'bg-[#0E7490] text-white hover:bg-[#0B5F76]'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      {selectedGoal.manualCompleted
+                        ? 'Meta concluída (tocar para reabrir)'
+                        : 'Marcar meta como concluída'}
+                    </button>
+                  )
+                )}
+
+                {goalProgress.status !== 'concluida' && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleGoalPaused(selectedGoal.id)}
+                    className={`min-h-[44px] px-3.5 py-2 rounded-2xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors border ${
+                      selectedGoal.paused
+                        ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100/70'
+                        : 'bg-sky-50/80 text-[#2E5266] border-sky-200/70 hover:bg-sky-100/80'
+                    }`}
+                  >
+                    {selectedGoal.paused ? (
+                      <>
+                        <PlayCircle className="w-4 h-4" />
+                        Retomar meta
+                      </>
+                    ) : (
+                      <>
+                        <PauseCircle className="w-4 h-4" />
+                        Pausar meta
+                      </>
+                    )}
+                  </button>
+                )}
+
+                {goalUndoMap[selectedGoal.id] && (
+                  <button
+                    type="button"
+                    onClick={() => onUndoGoalAction(selectedGoal.id)}
+                    className="min-h-[44px] px-3.5 py-2 rounded-2xl bg-white border border-sky-200 text-xs font-semibold text-[#0E7490] inline-flex items-center gap-1.5 hover:bg-sky-50 transition-colors"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Desfazer ({goalUndoMap[selectedGoal.id].label})
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>
+
+        {/* Stages / Checklist Section (when tracking by stages or stages exist) */}
+        {(goalProgress.trackingType === 'etapas' || (selectedGoal.stages?.length || 0) > 0) && (
+          <div className="sky-glass rounded-3xl p-5 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-2xl font-semibold text-[#0F2D3E] flex items-center gap-2">
+                  <ListChecks className="w-5 h-5 text-[#0E7490]" />
+                  Etapas intermediárias
+                </h3>
+                <p className="text-xs text-[#4C7083]">
+                  Marque cada etapa concluída para atualizar automaticamente a barra de progresso.
+                </p>
+              </div>
+              <span className="text-xs font-bold text-[#0E7490] tabular-nums shrink-0">
+                {goalProgress.stageCompletedCount}/{goalProgress.stageTotalCount}
+              </span>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!newStageTitle.trim()) return;
+                onAddGoalStage(selectedGoal.id, newStageTitle);
+                setNewStageTitle('');
+              }}
+              className="flex items-center gap-2"
+            >
+              <input
+                type="text"
+                maxLength={140}
+                value={newStageTitle}
+                onChange={(e) => setNewStageTitle(e.target.value)}
+                placeholder="Adicionar nova etapa intermediária..."
+                className="flex-1 px-3.5 py-2.5 rounded-xl bg-white border border-sky-200 text-sm text-[#0F2D3E] focus:outline-none focus:ring-2 focus:ring-[#0E7490]/30"
+              />
+              <button
+                type="submit"
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0E7490] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#0B5F76] shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                Etapa
+              </button>
+            </form>
+
+            {(selectedGoal.stages || []).length === 0 ? (
+              <p className="text-xs text-[#547A8E] text-center py-4">
+                Nenhuma etapa cadastrada ainda. Crie os passos intermediários acima.
+              </p>
+            ) : (
+              <div className="divide-y divide-sky-900/8">
+                {(selectedGoal.stages || []).map((stage, idx) => (
+                  <div key={stage.id} className="py-3 flex items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => onToggleGoalStage(selectedGoal.id, stage.id)}
+                      className="flex items-start gap-3 text-left flex-1 min-w-0 min-h-[40px]"
+                    >
+                      <span
+                        className={`mt-0.5 w-5 h-5 rounded-full flex items-center justify-center shrink-0 transition-colors border ${
+                          stage.completed
+                            ? 'bg-[#0E7490] border-[#0E7490] text-white'
+                            : 'border-[#7BA6B8] bg-white'
+                        }`}
+                      >
+                        {stage.completed && <Check className="w-3.5 h-3.5 stroke-[2.5]" />}
+                      </span>
+                      <div className="min-w-0">
+                        <p
+                          className={`text-sm font-medium ${
+                            stage.completed ? 'line-through text-[#6E8F9F]' : 'text-[#0F2D3E]'
+                          }`}
+                        >
+                          {idx + 1}. {stage.title}
+                        </p>
+                        {stage.completedAt && (
+                          <p className="text-[11px] text-teal-700 mt-0.5 tabular-nums">
+                            Concluída em {formatShortDateBR(stage.completedAt.slice(0, 10))}
+                          </p>
+                        )}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteGoalStage(selectedGoal.id, stage.id)}
+                      aria-label={`Excluir etapa ${stage.title}`}
+                      className="min-h-[40px] min-w-[40px] flex items-center justify-center text-[#7BA0B2] hover:text-rose-600 rounded-xl shrink-0"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Individual Progress History Section (for progressive goals or any goal with saved history) */}
+        {(goalProgress.isProgressive || (selectedGoal.progressHistory?.length || 0) > 0) && (() => {
+          const orderedEntries = sortHistoryChronologically(
+            selectedGoal.progressHistory || []
+          ).reverse();
+          return (
+            <div className="sky-glass rounded-3xl p-5 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-2xl font-semibold text-[#0F2D3E] flex items-center gap-2">
+                    <History className="w-5 h-5 text-[#0E7490]" />
+                    Histórico de evolução ({orderedEntries.length})
+                  </h3>
+                  <p className="text-xs text-[#4C7083]">
+                    Acompanhe, edite, exclua ou desfaça registros parciais desta meta.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {orderedEntries.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onDeleteGoalProgressEntry(selectedGoal.id, orderedEntries[0].id)
+                      }
+                      className="min-h-[38px] px-3 py-1.5 rounded-xl bg-sky-50 text-xs font-semibold text-[#2E5266] inline-flex items-center gap-1.5 hover:bg-sky-100"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Desfazer último
+                    </button>
+                  )}
+                  {goalProgress.isProgressive && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setProgressModalTarget({ goal: selectedGoal, editingEntry: null })
+                      }
+                      className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0E7490] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#0B5F76]"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Novo registro
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {orderedEntries.length === 0 ? (
+                <p className="text-sm text-[#547A8E] text-center py-5">
+                  Nenhum registro ainda. Toque em “Registrar progresso” para iniciar sua evolução.
+                </p>
+              ) : (
+                <div className="divide-y divide-sky-900/8">
+                  {orderedEntries.map((entry) => {
+                    const isLegacyMode =
+                      entry.trackingTypeSnapshot &&
+                      entry.trackingTypeSnapshot !== goalProgress.trackingType;
+                    return (
+                      <div
+                        key={entry.id}
+                        className="py-3 flex items-start justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-semibold text-[#0F2D3E] tabular-nums">
+                              {formatProgressEntryValue(entry, selectedGoal)}
+                            </span>
+                            <span className="text-[11px] text-[#547A8E] tabular-nums">
+                              {formatShortDateBR(entry.date)}
+                            </span>
+                            {isLegacyMode && (
+                              <span className="text-[10px] font-medium px-2 py-0.5 rounded-lg bg-slate-100 text-slate-600">
+                                {getTrackingTypeShortLabel(entry.trackingTypeSnapshot)}
+                              </span>
+                            )}
+                          </div>
+                          {entry.note && (
+                            <p className="text-xs text-[#4C7083] mt-1 leading-relaxed">
+                              {entry.note}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setProgressModalTarget({
+                                goal: selectedGoal,
+                                editingEntry: entry,
+                              })
+                            }
+                            aria-label="Editar registro de evolução"
+                            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-[#4C7083] hover:bg-sky-50 hover:text-[#0E7490]"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteGoalProgressEntry(selectedGoal.id, entry.id)}
+                            aria-label="Excluir registro de evolução"
+                            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-[#7BA0B2] hover:bg-rose-50 hover:text-rose-600"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Activities & Checklist Section */}
         <div className="sky-glass rounded-3xl p-5 sm:p-6 space-y-5">
@@ -430,6 +767,19 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
             onClose={() => setEditorTarget(null)}
           />
         )}
+
+        {progressModalTarget && (
+          <ProgressLogModal
+            goal={progressModalTarget.goal}
+            activities={state.activities}
+            editingEntry={progressModalTarget.editingEntry}
+            onSubmit={(payload, editingId) => {
+              onLogGoalProgress(progressModalTarget.goal.id, payload, editingId);
+              setProgressModalTarget(null);
+            }}
+            onClose={() => setProgressModalTarget(null)}
+          />
+        )}
       </div>
     );
   }
@@ -518,9 +868,11 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                 [
                   { id: 'todos', label: 'Todos os 27 espaços' },
                   { id: 'preenchidos', label: 'Cadastradas' },
+                  { id: 'nao_iniciadas', label: 'Não iniciadas' },
                   { id: 'em_andamento', label: 'Em andamento' },
                   { id: 'concluidas', label: 'Concluídas' },
-                  { id: 'pendentes', label: 'Pendentes' },
+                  { id: 'pausadas', label: 'Pausadas' },
+                  { id: 'atrasadas', label: 'Atrasadas' },
                   { id: 'vazios', label: 'Disponíveis' },
                 ] as const
               ).map((f) => (
@@ -600,12 +952,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
               }
 
               const progress = getGoalProgress(goal, state.activities);
-              const statusLabel =
-                progress.status === 'concluida'
-                  ? 'Concluída'
-                  : progress.status === 'em_andamento'
-                  ? 'Em andamento'
-                  : 'Pendente';
+              const statusMeta = GOAL_STATUS_META[progress.status];
 
               return (
                 <div
@@ -647,8 +994,21 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
 
                     <div className="p-4 pb-3 space-y-2.5">
                       <div>
+                        <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-semibold ${statusMeta.badgeClass}`}
+                          >
+                            <span className={`w-1.5 h-1.5 rounded-full ${statusMeta.dotClass}`} />
+                            {statusMeta.label}
+                          </span>
+                          {progress.isProgressive && (
+                            <span className="text-[10px] font-semibold text-[#0E7490]">
+                              · {getTrackingTypeShortLabel(progress.trackingType)}
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs text-[#4C7083]">
-                          {goal.category} · Prioridade {goal.priority} · {statusLabel}
+                          {goal.category} · Prioridade {goal.priority}
                         </p>
                         <h3 className="font-display text-2xl font-semibold text-[#0F2D3E] leading-snug mt-0.5 line-clamp-2">
                           {goal.title}
@@ -668,17 +1028,19 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                             style={{ width: `${progress.percent}%` }}
                           />
                         </div>
-                        <div className="flex items-center justify-between mt-2 text-[11px] text-[#547A8E] tabular-nums">
-                          <span>
-                            {progress.completedCount}/{progress.totalCount} atividades
+                        <div className="flex items-center justify-between gap-2 mt-2 text-[11px] text-[#547A8E] tabular-nums">
+                          <span className="truncate font-medium text-[#2E5266]">
+                            {progress.summaryText}
                           </span>
-                          <span>Prazo {formatShortDateBR(goal.deadline)}</span>
+                          <span className="shrink-0">
+                            {goal.deadline ? `Prazo ${formatShortDateBR(goal.deadline)}` : 'Sem prazo'}
+                          </span>
                         </div>
                       </div>
                     </div>
                   </div>
 
-                  {/* Action Footer: Reorder, Edit, Open Activities */}
+                  {/* Action Footer: Reorder, Edit, Register Progress / Open Details */}
                   <div className="px-4 py-2.5 border-t border-sky-900/8 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-0.5">
                       <button
@@ -686,7 +1048,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                         disabled={goal.slotNumber <= 1}
                         onClick={() => onReorderGoalSlot(goal.id, 'up')}
                         aria-label="Mover meta para posição anterior"
-                        className="min-h-[40px] min-w-[36px] flex items-center justify-center rounded-xl text-[#4C7083] hover:bg-sky-50 disabled:opacity-30"
+                        className="min-h-[40px] min-w-[34px] flex items-center justify-center rounded-xl text-[#4C7083] hover:bg-sky-50 disabled:opacity-30"
                       >
                         <ArrowUp className="w-4 h-4" />
                       </button>
@@ -695,7 +1057,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                         disabled={goal.slotNumber >= 27}
                         onClick={() => onReorderGoalSlot(goal.id, 'down')}
                         aria-label="Mover meta para próxima posição"
-                        className="min-h-[40px] min-w-[36px] flex items-center justify-center rounded-xl text-[#4C7083] hover:bg-sky-50 disabled:opacity-30"
+                        className="min-h-[40px] min-w-[34px] flex items-center justify-center rounded-xl text-[#4C7083] hover:bg-sky-50 disabled:opacity-30"
                       >
                         <ArrowDown className="w-4 h-4" />
                       </button>
@@ -705,19 +1067,33 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                           setEditorTarget({ slotNumber: goal.slotNumber, goal })
                         }
                         aria-label="Editar meta"
-                        className="min-h-[40px] min-w-[36px] flex items-center justify-center rounded-xl text-[#4C7083] hover:bg-sky-50 hover:text-[#0E7490]"
+                        className="min-h-[40px] min-w-[34px] flex items-center justify-center rounded-xl text-[#4C7083] hover:bg-sky-50 hover:text-[#0E7490]"
                       >
                         <Edit3 className="w-4 h-4" />
                       </button>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => onSelectGoalId(goal.id)}
-                      className="min-h-[40px] px-3 rounded-xl text-xs font-semibold text-[#0E7490] hover:bg-sky-50 transition-colors whitespace-nowrap"
-                    >
-                      Abrir atividades
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      {progress.isProgressive && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setProgressModalTarget({ goal, editingEntry: null })
+                          }
+                          className="min-h-[38px] px-2.5 rounded-xl bg-[#0E7490] text-white text-[11px] font-semibold inline-flex items-center gap-1 hover:bg-[#0B5F76] transition-colors whitespace-nowrap"
+                        >
+                          <TrendingUp className="w-3.5 h-3.5" />
+                          Registrar progresso
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onSelectGoalId(goal.id)}
+                        className="min-h-[38px] px-2.5 rounded-xl text-xs font-semibold text-[#0E7490] hover:bg-sky-50 transition-colors whitespace-nowrap"
+                      >
+                        {progress.isProgressive ? 'Detalhes' : 'Abrir atividades'}
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
@@ -741,6 +1117,19 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
             setEditorTarget(null);
           }}
           onClose={() => setEditorTarget(null)}
+        />
+      )}
+
+      {progressModalTarget && (
+        <ProgressLogModal
+          goal={progressModalTarget.goal}
+          activities={state.activities}
+          editingEntry={progressModalTarget.editingEntry}
+          onSubmit={(payload, editingId) => {
+            onLogGoalProgress(progressModalTarget.goal.id, payload, editingId);
+            setProgressModalTarget(null);
+          }}
+          onClose={() => setProgressModalTarget(null)}
         />
       )}
     </div>

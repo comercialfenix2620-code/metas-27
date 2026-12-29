@@ -1,6 +1,17 @@
 import { Activity, AppState, Goal, NotificationChannelKey } from '../types';
 import { createInitialAppState, MILESTONES } from '../data/initialData';
 import { normalizeSoundId } from './soundEngine';
+import {
+  calculateGoalProgress,
+  calculateMonthlySummary,
+  calculateOverallMetrics,
+  sanitizeGoalStages,
+  sanitizeGoalTracking,
+  sanitizeProgressHistory,
+  type GoalProgressResult,
+  type MonthlySummaryResult,
+  type OverallGoalMetrics,
+} from './goalProgress';
 
 const STORAGE_KEY = 'metas_27_para_2027_state_v2';
 const NOTIF_PREFS_KEY = 'metas_27_notif_prefs_v1';
@@ -156,6 +167,12 @@ export function loadAppState(): AppState {
     const goals: Goal[] = Array.isArray(parsed.goals)
       ? parsed.goals.map((g) => ({
           ...g,
+          paused: Boolean(g.paused),
+          tracking: g.tracking ? sanitizeGoalTracking(g.tracking) : undefined,
+          stages: Array.isArray(g.stages) ? sanitizeGoalStages(g.stages) : undefined,
+          progressHistory: Array.isArray(g.progressHistory)
+            ? sanitizeProgressHistory(g.progressHistory)
+            : undefined,
           reminder: {
             ...g.reminder,
             soundId: g.reminder?.soundId ? normalizeSoundId(g.reminder.soundId) : undefined,
@@ -206,119 +223,31 @@ export function saveAppState(state: AppState): void {
   }
 }
 
-export function getGoalProgress(goal: Goal, activities: Activity[]): {
-  percent: number;
-  completedCount: number;
-  totalCount: number;
-  status: 'concluida' | 'em_andamento' | 'pendente';
-} {
-  const goalActivities = activities.filter((a) => a.goalId === goal.id);
-  const totalCount = goalActivities.length;
-  const completedCount = goalActivities.filter((a) => a.status === 'concluida').length;
-
-  if (totalCount === 0) {
-    if (goal.manualCompleted) {
-      return { percent: 100, completedCount: 0, totalCount: 0, status: 'concluida' };
-    }
-    return { percent: 0, completedCount: 0, totalCount: 0, status: 'pendente' };
-  }
-
-  const percent = Math.round((completedCount / totalCount) * 100);
-  if (percent === 100 || goal.manualCompleted) {
-    return { percent: 100, completedCount, totalCount, status: 'concluida' };
-  }
-  if (completedCount > 0) {
-    return { percent, completedCount, totalCount, status: 'em_andamento' };
-  }
-  return { percent: 0, completedCount, totalCount, status: 'pendente' };
+export function getGoalProgress(
+  goal: Goal,
+  activities: Activity[],
+  referenceDateISO?: string
+): GoalProgressResult {
+  return calculateGoalProgress(goal, activities, referenceDateISO);
 }
 
-export function getOverallMetrics(goals: Goal[], activities: Activity[]) {
-  let completedGoals = 0;
-  let inProgressGoals = 0;
-  let pendingGoals = 0;
-  let progressSum = 0;
-
-  goals.forEach((goal) => {
-    const info = getGoalProgress(goal, activities);
-    progressSum += info.percent;
-    if (info.status === 'concluida') completedGoals += 1;
-    else if (info.status === 'em_andamento') inProgressGoals += 1;
-    else pendingGoals += 1;
-  });
-
-  // Unfilled slots among the 27 count toward the 27-goal target context,
-  // while overall progress percentage reflects real progress across registered goals
-  // (or across 27 if user has filled all 27). Let's calculate based on active goals
-  // when > 0 so Jhessica sees immediate, encouraging feedback as she completes activities!
-  const overallPercent = goals.length > 0 ? Math.round(progressSum / goals.length) : 0;
-  const annual27Percent = Math.round(progressSum / 27);
-
-  return {
-    totalRegistered: goals.length,
-    emptySlots: Math.max(0, 27 - goals.length),
-    completedGoals,
-    inProgressGoals,
-    pendingGoals,
-    overallPercent,
-    annual27Percent,
-  };
+export function getOverallMetrics(
+  goals: Goal[],
+  activities: Activity[],
+  referenceDateISO?: string
+): OverallGoalMetrics {
+  return calculateOverallMetrics(goals, activities, referenceDateISO);
 }
 
-export interface MonthlySummary {
-  monthIndex: number; // 0..11
-  totalActivities: number;
-  completedActivities: number;
-  pendingActivities: number;
-  percent: number;
-  goalBreakdowns: {
-    goalId: string;
-    slotNumber: number;
-    title: string;
-    category: string;
-    completed: number;
-    total: number;
-    percent: number;
-  }[];
-}
+export type MonthlySummary = MonthlySummaryResult;
 
 export function getMonthlySummary(
   goals: Goal[],
   activities: Activity[],
-  monthIndex: number // 0..11 for 2027
+  monthIndex: number, // 0..11 for 2027
+  referenceDateISO?: string
 ): MonthlySummary {
-  const monthPrefix = `2027-${String(monthIndex + 1).padStart(2, '0')}`;
-  const monthActivities = activities.filter((a) => a.date.startsWith(monthPrefix));
-  const totalActivities = monthActivities.length;
-  const completedActivities = monthActivities.filter((a) => a.status === 'concluida').length;
-  const pendingActivities = totalActivities - completedActivities;
-  const percent = totalActivities > 0 ? Math.round((completedActivities / totalActivities) * 100) : 0;
-
-  const goalBreakdowns = goals
-    .map((goal) => {
-      const gActs = monthActivities.filter((a) => a.goalId === goal.id);
-      const completed = gActs.filter((a) => a.status === 'concluida').length;
-      const total = gActs.length;
-      return {
-        goalId: goal.id,
-        slotNumber: goal.slotNumber,
-        title: goal.title,
-        category: goal.category,
-        completed,
-        total,
-        percent: total > 0 ? Math.round((completed / total) * 100) : getGoalProgress(goal, activities).percent,
-      };
-    })
-    .sort((a, b) => a.slotNumber - b.slotNumber);
-
-  return {
-    monthIndex,
-    totalActivities,
-    completedActivities,
-    pendingActivities,
-    percent,
-    goalBreakdowns,
-  };
+  return calculateMonthlySummary(goals, activities, monthIndex, referenceDateISO);
 }
 
 export function syncAchievements(state: AppState): { nextState: AppState; newlyUnlocked27: boolean } {
@@ -405,6 +334,12 @@ export function parseBackupJSON(rawText: string): AppState | null {
       ...candidate,
       goals: candidate.goals.map((g: Goal) => ({
         ...g,
+        paused: Boolean(g.paused),
+        tracking: g.tracking ? sanitizeGoalTracking(g.tracking) : undefined,
+        stages: Array.isArray(g.stages) ? sanitizeGoalStages(g.stages) : undefined,
+        progressHistory: Array.isArray(g.progressHistory)
+          ? sanitizeProgressHistory(g.progressHistory)
+          : undefined,
         reminder: {
           ...g.reminder,
           soundId: g.reminder?.soundId ? normalizeSoundId(g.reminder.soundId) : undefined,

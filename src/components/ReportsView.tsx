@@ -9,10 +9,15 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { CheckCircle2, Circle } from 'lucide-react';
-import { AppState, GOAL_CATEGORIES } from '../types';
+import { CheckCircle2, Circle, TrendingUp } from 'lucide-react';
+import { AppState } from '../types';
 import { MONTHS_PT, MONTHS_SHORT_PT } from '../data/initialData';
 import { getGoalProgress, getMonthlySummary, getOverallMetrics } from '../utils/storage';
+import {
+  calculateCategoryProgress,
+  formatProgressEntryValue,
+  GOAL_STATUS_META,
+} from '../utils/goalProgress';
 import { formatShortDateBR } from '../utils/notifications';
 
 interface ReportsViewProps {
@@ -22,7 +27,9 @@ interface ReportsViewProps {
 
 export const ReportsView: React.FC<ReportsViewProps> = ({ state, onSelectGoal }) => {
   const [reportMonth, setReportMonth] = useState(0);
-  const [historyFilter, setHistoryFilter] = useState<'todas' | 'concluidas' | 'pendentes'>('todas');
+  const [historyFilter, setHistoryFilter] = useState<
+    'todas' | 'evolucao' | 'concluidas' | 'pendentes'
+  >('todas');
 
   const overall = useMemo(
     () => getOverallMetrics(state.goals, state.activities),
@@ -47,29 +54,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ state, onSelectGoal })
   }, [state.goals, state.activities]);
 
   const categoryData = useMemo(() => {
-    const allCats = Array.from(
-      new Set([
-        ...GOAL_CATEGORIES,
-        ...state.customCategories,
-        ...state.goals.map((g) => g.category),
-      ])
-    );
-    return allCats
-      .map((cat) => {
-        const catGoals = state.goals.filter((g) => g.category === cat);
-        if (catGoals.length === 0) return null;
-        const avg = Math.round(
-          catGoals.reduce((acc, g) => acc + getGoalProgress(g, state.activities).percent, 0) /
-            catGoals.length
-        );
-        return {
-          categoria: cat.length > 13 ? cat.slice(0, 12) + '…' : cat,
-          nomeCompleto: cat,
-          progresso: avg,
-          metas: catGoals.length,
-        };
+    return calculateCategoryProgress(state.goals, state.activities, state.customCategories).map(
+      (item) => ({
+        categoria: item.shortName,
+        nomeCompleto: item.category,
+        progresso: item.percent,
+        metas: item.goalsCount,
       })
-      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+    );
   }, [state.goals, state.activities, state.customCategories]);
 
   const completedGoalsList = useMemo(
@@ -88,16 +80,69 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ state, onSelectGoal })
     [state.goals, state.activities]
   );
 
-  const filteredActivities = useMemo(() => {
-    return state.activities
-      .filter((a) => {
-        if (historyFilter === 'concluidas') return a.status === 'concluida';
-        if (historyFilter === 'pendentes') return a.status === 'pendente';
-        return true;
-      })
-      .slice()
+  const progressHistoryItems = useMemo(() => {
+    return state.goals
+      .flatMap((goal) =>
+        (goal.progressHistory || []).map((entry) => ({
+          id: `prog-${goal.id}-${entry.id}`,
+          kind: 'evolucao' as const,
+          date: entry.date,
+          title: formatProgressEntryValue(entry, goal),
+          note: entry.note,
+          goal,
+        }))
+      )
       .sort((a, b) => b.date.localeCompare(a.date));
-  }, [state.activities, historyFilter]);
+  }, [state.goals]);
+
+  const filteredTimeline = useMemo(() => {
+    type TimelineRow = {
+      id: string;
+      kind: 'evolucao' | 'concluida' | 'pendente';
+      date: string;
+      title: string;
+      subtitle: string;
+      badge: string;
+      goalId?: string | null;
+    };
+
+    const actRows: TimelineRow[] = state.activities.map((act) => {
+      const goal = state.goals.find((g) => g.id === act.goalId);
+      return {
+        id: `act-${act.id}`,
+        kind: act.status === 'concluida' ? 'concluida' : 'pendente',
+        date: act.date,
+        title: act.title,
+        subtitle: `${formatShortDateBR(act.date)}${
+          goal ? ` · Meta #${String(goal.slotNumber).padStart(2, '0')} (${goal.title})` : ''
+        }`,
+        badge: act.status === 'concluida' ? 'Concluída' : 'Pendente',
+        goalId: act.goalId,
+      };
+    });
+
+    const progRows: TimelineRow[] = progressHistoryItems.map((item) => ({
+      id: item.id,
+      kind: 'evolucao',
+      date: item.date,
+      title: item.title,
+      subtitle: `${formatShortDateBR(item.date)} · Meta #${String(item.goal.slotNumber).padStart(
+        2,
+        '0'
+      )} (${item.goal.title})${item.note ? ` · ${item.note}` : ''}`,
+      badge: 'Evolução',
+      goalId: item.goal.id,
+    }));
+
+    const combined = [...progRows, ...actRows].sort((a, b) => b.date.localeCompare(a.date));
+
+    return combined.filter((row) => {
+      if (historyFilter === 'evolucao') return row.kind === 'evolucao';
+      if (historyFilter === 'concluidas') return row.kind === 'concluida';
+      if (historyFilter === 'pendentes') return row.kind === 'pendente';
+      return true;
+    });
+  }, [state.activities, state.goals, progressHistoryItems, historyFilter]);
 
   return (
     <div className="space-y-5 animate-settle">
@@ -121,7 +166,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ state, onSelectGoal })
             {monthSummary.percent}%
           </p>
           <p className="text-[11px] text-[#547A8E] mt-1 tabular-nums">
-            {monthSummary.completedActivities}/{monthSummary.totalActivities} atividades
+            {monthSummary.completedActivities + monthSummary.progressLogsCount} ações realizadas
           </p>
         </div>
 
@@ -134,11 +179,40 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ state, onSelectGoal })
         </div>
 
         <div className="sky-glass rounded-3xl p-4 sm:p-5">
-          <p className="text-xs font-medium text-[#4C7083]">Metas não concluídas</p>
+          <p className="text-xs font-medium text-[#4C7083]">Metas em evolução</p>
           <p className="text-3xl font-bold text-[#2E5266] mt-2 tabular-nums">
             {incompleteGoalsList.length}
           </p>
-          <p className="text-[11px] text-[#547A8E] mt-1">Em andamento ou pendentes</p>
+          <p className="text-[11px] text-[#547A8E] mt-1 tabular-nums">
+            {overall.inProgressGoals} ativas · {overall.notStartedGoals} não iniciadas
+          </p>
+        </div>
+      </div>
+
+      {/* 5-Status Universal Distribution Bar */}
+      <div className="sky-glass rounded-3xl px-4 py-3.5 flex flex-wrap items-center justify-between gap-2.5">
+        <span className="text-xs font-semibold text-[#2E5266]">Status das metas cadastradas:</span>
+        <div className="flex flex-wrap items-center gap-2">
+          {(
+            [
+              { id: 'concluida', count: overall.completedGoals },
+              { id: 'em_andamento', count: overall.inProgressGoals },
+              { id: 'nao_iniciada', count: overall.notStartedGoals },
+              { id: 'pausada', count: overall.pausedGoals },
+              { id: 'atrasada', count: overall.overdueGoals },
+            ] as const
+          ).map((st) => {
+            const meta = GOAL_STATUS_META[st.id];
+            return (
+              <span
+                key={st.id}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-semibold tabular-nums ${meta.badgeClass}`}
+              >
+                <span className={`w-1.5 h-1.5 rounded-full ${meta.dotClass}`} />
+                {meta.label}: {st.count}
+              </span>
+            );
+          })}
         </div>
       </div>
 
@@ -297,6 +371,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ state, onSelectGoal })
             <div className="divide-y divide-sky-900/8">
               {incompleteGoalsList.map((g) => {
                 const prog = getGoalProgress(g, state.activities);
+                const statusMeta = GOAL_STATUS_META[prog.status];
                 return (
                   <button
                     key={g.id}
@@ -304,9 +379,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ state, onSelectGoal })
                     onClick={() => onSelectGoal(g.id)}
                     className="w-full py-2.5 text-left flex items-center justify-between gap-2 hover:text-[#0E7490]"
                   >
-                    <span className="text-sm font-medium text-[#0F2D3E] truncate">
-                      #{String(g.slotNumber).padStart(2, '0')} · {g.title}
-                    </span>
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-[#0F2D3E] truncate">
+                        #{String(g.slotNumber).padStart(2, '0')} · {g.title}
+                      </p>
+                      <p className="text-[11px] text-[#547A8E] truncate mt-0.5 tabular-nums">
+                        {statusMeta.label} · {prog.summaryText}
+                      </p>
+                    </div>
                     <span className="text-xs text-[#0E7490] font-semibold tabular-nums shrink-0">
                       {prog.percent}%
                     </span>
@@ -318,21 +398,22 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ state, onSelectGoal })
         </div>
       </div>
 
-      {/* Activity History Log */}
+      {/* Unified Evolution & Activity History Log */}
       <div className="sky-glass rounded-3xl p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="font-display text-2xl font-semibold text-[#0F2D3E]">
-              Histórico de atividades
+              Histórico de evolução e atividades
             </h3>
             <p className="text-xs text-[#4C7083]">
-              Registro completo das atividades planejadas e realizadas em 2027
+              Registros parciais das metas e atividades planejadas em 2027
             </p>
           </div>
-          <div className="inline-flex p-1 rounded-xl bg-sky-50 border border-sky-200/70">
+          <div className="inline-flex flex-wrap p-1 rounded-xl bg-sky-50 border border-sky-200/70">
             {(
               [
-                { id: 'todas', label: 'Todas' },
+                { id: 'todas', label: 'Tudo' },
+                { id: 'evolucao', label: 'Evolução' },
                 { id: 'concluidas', label: 'Concluídas' },
                 { id: 'pendentes', label: 'Pendentes' },
               ] as const
@@ -353,40 +434,40 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ state, onSelectGoal })
           </div>
         </div>
 
-        {filteredActivities.length === 0 ? (
+        {filteredTimeline.length === 0 ? (
           <p className="text-sm text-[#547A8E] text-center py-6">
-            Nenhuma atividade encontrada neste filtro.
+            Nenhum registro encontrado neste filtro.
           </p>
         ) : (
           <div className="divide-y divide-sky-900/8">
-            {filteredActivities.map((act) => {
-              const goal = state.goals.find((g) => g.id === act.goalId);
-              return (
-                <div key={act.id} className="py-3 flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-2.5 min-w-0">
-                    {act.status === 'concluida' ? (
-                      <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0 mt-0.5" />
-                    ) : (
-                      <Circle className="w-4 h-4 text-[#7BA6B8] shrink-0 mt-0.5" />
-                    )}
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-[#0F2D3E] truncate">{act.title}</p>
-                      <p className="text-xs text-[#547A8E] mt-0.5 tabular-nums">
-                        {formatShortDateBR(act.date)}
-                        {goal ? ` · Meta #${String(goal.slotNumber).padStart(2, '0')} (${goal.title})` : ''}
-                      </p>
-                    </div>
+            {filteredTimeline.map((row) => (
+              <div key={row.id} className="py-3 flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  {row.kind === 'evolucao' ? (
+                    <TrendingUp className="w-4 h-4 text-[#0E7490] shrink-0 mt-0.5" />
+                  ) : row.kind === 'concluida' ? (
+                    <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <Circle className="w-4 h-4 text-[#7BA6B8] shrink-0 mt-0.5" />
+                  )}
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-[#0F2D3E] truncate">{row.title}</p>
+                    <p className="text-xs text-[#547A8E] mt-0.5 tabular-nums">{row.subtitle}</p>
                   </div>
-                  <span
-                    className={`text-xs font-semibold shrink-0 ${
-                      act.status === 'concluida' ? 'text-teal-700' : 'text-[#547A8E]'
-                    }`}
-                  >
-                    {act.status === 'concluida' ? 'Concluída' : 'Pendente'}
-                  </span>
                 </div>
-              );
-            })}
+                <span
+                  className={`text-xs font-semibold shrink-0 ${
+                    row.kind === 'evolucao'
+                      ? 'text-[#0E7490]'
+                      : row.kind === 'concluida'
+                      ? 'text-teal-700'
+                      : 'text-[#547A8E]'
+                  }`}
+                >
+                  {row.badge}
+                </span>
+              </div>
+            ))}
           </div>
         )}
       </div>

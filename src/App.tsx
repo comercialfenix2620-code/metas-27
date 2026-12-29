@@ -15,11 +15,14 @@ import {
   FaithEntry,
   Goal,
   GOAL_CATEGORIES,
+  GoalProgressEntry,
   GoalReminder,
   NotificationSettings,
   TabId,
   UserProfile,
 } from './types';
+import { getLocalTodayISO } from './utils/goalProgress';
+import type { ProgressLogPayload } from './components/ProgressLogModal';
 import {
   createInitialAppState,
   OFFICIAL_SKY_BG,
@@ -71,6 +74,9 @@ export default function App() {
   const [selectedGoalId, setSelectedGoalId] = useState<string | null>(null);
   const [showCelebration, setShowCelebration] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [goalUndoMap, setGoalUndoMap] = useState<
+    Record<string, { label: string; previousGoal: Goal }>
+  >({});
 
   const isOnline = useOnlineStatus();
 
@@ -305,11 +311,293 @@ export default function App() {
       commitState((prev) => ({
         ...prev,
         goals: prev.goals.map((g) =>
-          g.id === goalId ? { ...g, manualCompleted: !g.manualCompleted } : g
+          g.id === goalId ? { ...g, manualCompleted: !g.manualCompleted, paused: false } : g
         ),
       }));
     },
     [commitState]
+  );
+
+  const saveUndoSnapshot = useCallback((goal: Goal, label: string) => {
+    const cloned: Goal = JSON.parse(JSON.stringify(goal));
+    setGoalUndoMap((prev) => ({
+      ...prev,
+      [goal.id]: { label, previousGoal: cloned },
+    }));
+  }, []);
+
+  const handleLogGoalProgress = useCallback(
+    (goalId: string, payload: ProgressLogPayload, editingEntryId?: string) => {
+      const targetBefore = state.goals.find((g) => g.id === goalId);
+      if (targetBefore) {
+        saveUndoSnapshot(
+          targetBefore,
+          editingEntryId ? 'Edição de registro' : 'Registro de progresso'
+        );
+      }
+
+      commitState((prev) => ({
+        ...prev,
+        goals: prev.goals.map((g) => {
+          if (g.id !== goalId) return g;
+          const trackingType = g.tracking?.type || 'simples';
+          const existingHistory = Array.isArray(g.progressHistory) ? g.progressHistory : [];
+          const existingStages = Array.isArray(g.stages) ? g.stages : [];
+          const nowISO = new Date().toISOString();
+
+          if (editingEntryId) {
+            return {
+              ...g,
+              manualCompleted: false,
+              progressHistory: existingHistory.map((entry) =>
+                entry.id === editingEntryId
+                  ? {
+                      ...entry,
+                      date: payload.date,
+                      amount: payload.amount !== undefined ? payload.amount : entry.amount,
+                      mode: payload.mode !== undefined ? payload.mode : entry.mode,
+                      note: payload.note,
+                      updatedAt: nowISO,
+                    }
+                  : entry
+              ),
+            };
+          }
+
+          if (trackingType === 'etapas') {
+            let nextStages = existingStages;
+            let stageId = payload.stageId;
+            let stageTitle = payload.stageTitle;
+
+            if (payload.newStageTitle) {
+              const newId = `stage-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+              stageId = newId;
+              stageTitle = payload.newStageTitle;
+              nextStages = [
+                ...existingStages,
+                {
+                  id: newId,
+                  title: payload.newStageTitle,
+                  completed: true,
+                  completedAt: `${payload.date}T12:00:00.000Z`,
+                  note: payload.note,
+                },
+              ];
+            } else if (payload.stageId) {
+              const targetCompleted = payload.toggleStageCompleted ?? true;
+              nextStages = existingStages.map((s) =>
+                s.id === payload.stageId
+                  ? {
+                      ...s,
+                      completed: targetCompleted,
+                      completedAt: targetCompleted ? `${payload.date}T12:00:00.000Z` : undefined,
+                      note: payload.note || s.note,
+                    }
+                  : s
+              );
+            }
+
+            const newEntry: GoalProgressEntry = {
+              id: `prog-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              date: payload.date,
+              createdAt: nowISO,
+              stageId,
+              stageTitle,
+              note: payload.note,
+              trackingTypeSnapshot: 'etapas',
+            };
+
+            return {
+              ...g,
+              manualCompleted: false,
+              paused: false,
+              stages: nextStages,
+              progressHistory: [...existingHistory, newEntry],
+            };
+          }
+
+          const newEntry: GoalProgressEntry = {
+            id: `prog-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            date: payload.date,
+            createdAt: nowISO,
+            amount: payload.amount,
+            mode: payload.mode,
+            note: payload.note,
+            trackingTypeSnapshot: trackingType,
+          };
+
+          return {
+            ...g,
+            manualCompleted: false,
+            paused: false,
+            progressHistory: [...existingHistory, newEntry],
+          };
+        }),
+      }));
+
+      showToast(
+        editingEntryId ? 'Registro atualizado no histórico.' : 'Progresso registrado com sucesso!'
+      );
+    },
+    [state.goals, saveUndoSnapshot, commitState, showToast]
+  );
+
+  const handleDeleteGoalProgressEntry = useCallback(
+    (goalId: string, entryId: string) => {
+      const targetBefore = state.goals.find((g) => g.id === goalId);
+      if (targetBefore) {
+        saveUndoSnapshot(targetBefore, 'Exclusão de registro');
+      }
+
+      commitState((prev) => ({
+        ...prev,
+        goals: prev.goals.map((g) => {
+          if (g.id !== goalId) return g;
+          return {
+            ...g,
+            manualCompleted: false,
+            progressHistory: (g.progressHistory || []).filter((e) => e.id !== entryId),
+          };
+        }),
+      }));
+      showToast('Registro excluído. Você pode desfazer esta ação.');
+    },
+    [state.goals, saveUndoSnapshot, commitState, showToast]
+  );
+
+  const handleToggleGoalStage = useCallback(
+    (goalId: string, stageId: string) => {
+      const targetBefore = state.goals.find((g) => g.id === goalId);
+      if (targetBefore) {
+        saveUndoSnapshot(targetBefore, 'Atualização de etapa');
+      }
+
+      commitState((prev) => ({
+        ...prev,
+        goals: prev.goals.map((g) => {
+          if (g.id !== goalId) return g;
+          const stages = g.stages || [];
+          const stage = stages.find((s) => s.id === stageId);
+          if (!stage) return g;
+          const nextCompleted = !stage.completed;
+          const nowISO = new Date().toISOString();
+          const nextStages = stages.map((s) =>
+            s.id === stageId
+              ? {
+                  ...s,
+                  completed: nextCompleted,
+                  completedAt: nextCompleted ? nowISO : undefined,
+                }
+              : s
+          );
+          const nextHistory = nextCompleted
+            ? [
+                ...(g.progressHistory || []),
+                {
+                  id: `prog-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  date: getLocalTodayISO(),
+                  createdAt: nowISO,
+                  stageId: stage.id,
+                  stageTitle: stage.title,
+                  note: 'Etapa marcada como concluída',
+                  trackingTypeSnapshot: 'etapas' as const,
+                },
+              ]
+            : g.progressHistory || [];
+
+          return {
+            ...g,
+            manualCompleted: false,
+            paused: nextCompleted ? false : g.paused,
+            stages: nextStages,
+            progressHistory: nextHistory,
+          };
+        }),
+      }));
+    },
+    [state.goals, saveUndoSnapshot, commitState]
+  );
+
+  const handleAddGoalStage = useCallback(
+    (goalId: string, title: string) => {
+      const clean = title.trim();
+      if (!clean) return;
+      const targetBefore = state.goals.find((g) => g.id === goalId);
+      if (targetBefore) {
+        saveUndoSnapshot(targetBefore, 'Nova etapa');
+      }
+      commitState((prev) => ({
+        ...prev,
+        goals: prev.goals.map((g) => {
+          if (g.id !== goalId) return g;
+          return {
+            ...g,
+            stages: [
+              ...(g.stages || []),
+              {
+                id: `stage-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                title: clean,
+                completed: false,
+              },
+            ],
+          };
+        }),
+      }));
+      showToast('Etapa adicionada à meta.');
+    },
+    [state.goals, saveUndoSnapshot, commitState, showToast]
+  );
+
+  const handleDeleteGoalStage = useCallback(
+    (goalId: string, stageId: string) => {
+      const targetBefore = state.goals.find((g) => g.id === goalId);
+      if (targetBefore) {
+        saveUndoSnapshot(targetBefore, 'Remoção de etapa');
+      }
+      commitState((prev) => ({
+        ...prev,
+        goals: prev.goals.map((g) => {
+          if (g.id !== goalId) return g;
+          return {
+            ...g,
+            stages: (g.stages || []).filter((s) => s.id !== stageId),
+          };
+        }),
+      }));
+      showToast('Etapa removida. Você pode desfazer.');
+    },
+    [state.goals, saveUndoSnapshot, commitState, showToast]
+  );
+
+  const handleToggleGoalPaused = useCallback(
+    (goalId: string) => {
+      const target = state.goals.find((g) => g.id === goalId);
+      const nextPaused = !target?.paused;
+      commitState((prev) => ({
+        ...prev,
+        goals: prev.goals.map((g) => (g.id === goalId ? { ...g, paused: !g.paused } : g)),
+      }));
+      showToast(nextPaused ? 'Meta pausada.' : 'Meta retomada.');
+    },
+    [state.goals, commitState, showToast]
+  );
+
+  const handleUndoGoalAction = useCallback(
+    (goalId: string) => {
+      const snapshot = goalUndoMap[goalId];
+      if (!snapshot) return;
+      commitState((prev) => ({
+        ...prev,
+        goals: prev.goals.map((g) => (g.id === goalId ? snapshot.previousGoal : g)),
+      }));
+      setGoalUndoMap((prev) => {
+        const next = { ...prev };
+        delete next[goalId];
+        return next;
+      });
+      showToast('Última alteração desfeita.');
+    },
+    [goalUndoMap, commitState, showToast]
   );
 
   const handleAddActivity = useCallback(
@@ -565,6 +853,14 @@ export default function App() {
             onDeleteGoal={handleDeleteGoal}
             onReorderGoalSlot={handleReorderGoalSlot}
             onToggleManualGoalComplete={handleToggleManualGoalComplete}
+            onLogGoalProgress={handleLogGoalProgress}
+            onDeleteGoalProgressEntry={handleDeleteGoalProgressEntry}
+            onToggleGoalStage={handleToggleGoalStage}
+            onAddGoalStage={handleAddGoalStage}
+            onDeleteGoalStage={handleDeleteGoalStage}
+            onToggleGoalPaused={handleToggleGoalPaused}
+            goalUndoMap={goalUndoMap}
+            onUndoGoalAction={handleUndoGoalAction}
             onAddActivity={handleAddActivity}
             onToggleActivity={handleToggleActivity}
             onDeleteActivity={handleDeleteActivity}
