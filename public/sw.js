@@ -1,5 +1,5 @@
 /* Unified Service Worker for 27 METAS PARA 2027: PWA Offline Cache + Real Web Push + Deduplication */
-const SW_VERSION = 'metas2027-sw-v3';
+const SW_VERSION = 'metas2027-sw-v4';
 const STATIC_CACHE = `${SW_VERSION}-static`;
 const BG_DB_NAME = 'metas2027_bg_reminders_db';
 const BG_STORE_NAME = 'reminders';
@@ -10,8 +10,10 @@ const CORE_ASSETS = [
   '/manifest.webmanifest',
   '/pwa-192x192.png',
   '/pwa-512x512.png',
+  '/pwa-maskable-512x512.png',
   '/apple-touch-icon.png',
-  '/icon.svg',
+  '/favicon.ico',
+  '/favicon-32x32.png',
   '/assets/aistudio/WhatsApp_Image_2026-12-28_at_11.21.01_636ae25c.jpeg',
   '/sounds/pulso-radar.wav',
   '/sounds/despertador-digital.wav',
