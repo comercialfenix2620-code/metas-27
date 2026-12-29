@@ -375,20 +375,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           });
           return;
         }
+        setDelayedCountdown(delaySeconds);
+        setPushFeedback({
+          type: 'success',
+          text: `Notificação Push agendada para daqui a ${delaySeconds} segundos! Feche o aplicativo, bloqueie a tela do iPhone ou abra outro app agora — o aviso chegará com o som padrão de notificação do aparelho.`,
+        });
+        onShowToast(
+          `Push agendado para ${delaySeconds}s — feche o app ou bloqueie a tela agora!`
+        );
         const delayedRes = await sendServerTestPush(state, sampleGoal, delaySeconds);
-        if (delayedRes.ok) {
-          setDelayedCountdown(delaySeconds);
-          setPushFeedback({
-            type: 'success',
-            text: `Notificação Push agendada no servidor para daqui a ${delaySeconds} segundos! Feche o aplicativo, bloqueie a tela do iPhone ou abra outro app agora — o aviso chegará com o som padrão de notificação do aparelho.`,
-          });
-          onShowToast(
-            `Push agendado para ${delaySeconds}s — feche o app ou bloqueie a tela agora!`
-          );
-        } else {
+        if (!delayedRes.ok) {
+          setDelayedCountdown(0);
           setPushFeedback({
             type: 'error',
             text: delayedRes.error || 'Não foi possível agendar o teste Push no servidor.',
+          });
+        } else if (delayedRes.delivered) {
+          setDelayedCountdown(0);
+          setPushFeedback({
+            type: 'success',
+            text: 'Notificação Push entregue pelo servidor! Se você bloqueou ou saiu do app, o alerta tocou com o som padrão do aparelho.',
           });
         }
         return;
@@ -749,13 +755,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <button
             type="button"
             disabled={testingPush || delayedCountdown > 0}
-            onClick={() => handleTestNotification(15)}
+            onClick={() =>
+              handleTestNotification(pushServerStatus?.runtime === 'netlify' ? 7 : 15)
+            }
             className="min-h-[44px] px-4 py-2 rounded-2xl bg-white border border-sky-200 text-[#0F2D3E] text-xs font-semibold inline-flex items-center gap-2 hover:bg-sky-50 transition-colors disabled:opacity-60 tabular-nums"
           >
             <Radio className="w-3.5 h-3.5 text-[#0E7490]" />
             {delayedCountdown > 0
               ? `Push em ${delayedCountdown}s (feche ou bloqueie)`
-              : 'Testar fora do app (15s)'}
+              : `Testar fora do app (${pushServerStatus?.runtime === 'netlify' ? '7s' : '15s'})`}
           </button>
 
           <button

@@ -38,8 +38,10 @@ export interface PushEnvironmentInfo {
 export interface PushServerStatus {
   reachable: boolean;
   vapidConfigured: boolean;
-  vapidSource?: 'env' | 'persisted-file' | 'memory-fallback';
+  vapidSource?: 'env' | 'persisted-file' | 'memory-fallback' | 'missing';
   requiresProductionVapid: boolean;
+  runtime?: 'netlify' | 'node';
+  schedulerIntervalMinutes?: number;
   activeSubscriptions?: number;
   error?: string;
 }
@@ -129,6 +131,9 @@ export async function fetchPushServerStatus(): Promise<PushServerStatus> {
       vapidConfigured?: boolean;
       vapidSource?: PushServerStatus['vapidSource'];
       requiresProductionVapid?: boolean;
+      runtime?: 'netlify' | 'node';
+      schedulerIntervalMinutes?: number;
+      activeSubscriptions?: number;
       error?: string;
     };
     if (!res.ok) {
@@ -137,6 +142,8 @@ export async function fetchPushServerStatus(): Promise<PushServerStatus> {
         vapidConfigured: false,
         vapidSource: data.vapidSource,
         requiresProductionVapid: Boolean(data.requiresProductionVapid),
+        runtime: data.runtime,
+        schedulerIntervalMinutes: data.schedulerIntervalMinutes,
         error: data.error || 'Servidor push indisponível.',
       };
     }
@@ -145,7 +152,9 @@ export async function fetchPushServerStatus(): Promise<PushServerStatus> {
       vapidConfigured: Boolean(data.publicKey && data.vapidConfigured !== false),
       vapidSource: data.vapidSource,
       requiresProductionVapid: Boolean(data.requiresProductionVapid),
-      activeSubscriptions: (data as { activeSubscriptions?: number }).activeSubscriptions,
+      runtime: data.runtime,
+      schedulerIntervalMinutes: data.schedulerIntervalMinutes,
+      activeSubscriptions: data.activeSubscriptions,
     };
   } catch {
     return {
@@ -541,7 +550,14 @@ export async function sendServerTestPush(
   state: AppState,
   sampleGoal?: { id: string; title: string; slotNumber: number },
   delaySeconds = 0
-): Promise<{ ok: boolean; scheduled?: boolean; delaySeconds?: number; error?: string }> {
+): Promise<{
+  ok: boolean;
+  delivered?: boolean;
+  scheduled?: boolean;
+  scheduledByCron?: boolean;
+  delaySeconds?: number;
+  error?: string;
+}> {
   const subscription = await getActivePushSubscription();
   if (!subscription) {
     return {
@@ -557,6 +573,7 @@ export async function sendServerTestPush(
   try {
     const res = await fetch('/api/push/test', {
       method: 'POST',
+      keepalive: true,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         subscription: subscription.toJSON(),
@@ -581,6 +598,7 @@ export async function sendServerTestPush(
     const body = (await res.json().catch(() => ({}))) as {
       delivered?: boolean;
       scheduled?: boolean;
+      scheduledByCron?: boolean;
       delaySeconds?: number;
       error?: string;
     };
@@ -593,7 +611,9 @@ export async function sendServerTestPush(
     }
     return {
       ok: true,
+      delivered: Boolean(body.delivered),
       scheduled: Boolean(body.scheduled),
+      scheduledByCron: Boolean(body.scheduledByCron),
       delaySeconds: body.delaySeconds ?? delaySeconds,
     };
   } catch {
